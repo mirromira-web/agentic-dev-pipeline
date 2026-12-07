@@ -1,0 +1,30 @@
+project_name: "taskflow-saas"
+objective: "Multi-user Kanban task board with JWT auth, REST API, and React UI."
+tech_stack:
+  - "Python 3.11 + FastAPI"
+  - "SQLite + SQLAlchemy"
+  - "React 19 + TypeScript"
+modules:
+  - module_id: "auth"
+    title: "Authentication & Sessions"
+    responsibility: "User registration, password hashing, JWT issuance and validation."
+    depends_on: []
+    contracts:
+      - "POST /api/auth/register -> 201 UserOut"
+      - "POST /api/auth/login -> 200 TokenPair"
+    verify_cmd: "pytest -q tests/test_auth.py"
+  - module_id: "tasks"
+    title: "Tasks & Board API"
+    responsibility: "CRUD endpoints for boards and tasks with state ordering."
+    depends_on: ["auth"]
+    contracts:
+      - "GET /api/tasks -> list[TaskOut]"
+      - "POST /api/tasks -> 201 TaskOut"
+    verify_cmd: "pytest -q tests/test_tasks.py"
+  - module_id: "web"
+    title: "Kanban Web Frontend"
+    responsibility: "Interactive Kanban UI consuming Auth and Tasks APIs."
+    depends_on: ["auth", "tasks"]
+    contracts:
+      - "Vite SPA consuming /api/auth and /api/tasks"
+    verify_cmd: "npm --prefix web run build"

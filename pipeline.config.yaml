@@ -1,0 +1,39 @@
+project_name: "agentic-dev-pipeline"
+base_branch: "main"
+
+pipeline:
+  repo: "mirromira-web/agentic-dev-pipeline"
+  ref: "main"
+  caller_workflow_file: "app-factory.yml"
+
+models:
+  architect: "gemini-2.5-pro"
+  spec_writer: "gemini-2.5-pro"
+  team_composer: "gemini-2.5-pro"
+  default_worker: "gemini-2.5-pro"
+  default_qa: "gemini-2.5-flash"
+  judge: "claude-sonnet-4-5"
+
+team_limits:
+  max_total_agents: 8
+  max_parallel_workers: 3
+
+orchestrator_context:
+  soft_drain_tokens: 360000
+  hard_cap_tokens: 400000
+  max_receipt_chars: 2048
+
+execution:
+  max_retries: 3
+  max_job_minutes: 25
+  auto_merge_on_approve: true
+  state_branch: "pipeline-state"
+  worker_max_steps: 20
+
+verification:
+  verifier_mode: "zeroshot_cli"  # zeroshot_cli | zeroshot_platform | claude_direct
+  fallback_to_claude_direct: true
+  min_approve_score: 80
+  judge_backend: "antigravity_internal"  # antigravity_internal | agy_cli | anthropic_api | auto
+  antigravity_judge_model: "Claude Sonnet 5.5 (thinking)"
+  fallback_to_anthropic_api: true

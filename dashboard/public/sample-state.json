@@ -1,0 +1,325 @@
+{
+  "state": {
+    "project_name": "taskflow-saas",
+    "phase_label": "meat",
+    "spec_approved": true,
+    "bones_ready": true,
+    "graph": {
+      "project_name": "taskflow-saas",
+      "version": "1.0",
+      "nodes": [
+        {
+          "id": "spec-approved",
+          "title": "Soul: Approved Capability Map & Specs",
+          "layer": "soul",
+          "module_id": "core-spec",
+          "description": "Grill interview completed, CAPABILITY_MAP.yaml and module SPEC-*.md audited by Claude and approved by user.",
+          "depends_on": [],
+          "assigned_role": "architect",
+          "artifact_paths": ["specs/CAPABILITY_MAP.yaml", "specs/SPEC-auth.md", "specs/SPEC-tasks.md", "specs/SPEC-web.md"],
+          "verify_cmd": "pytest -q tests/test_spec.py",
+          "acceptance_criteria": [
+            {"id": "AC-1", "statement": "All module specs pass 7-section contract check", "check": "validate_spec_markdown"}
+          ]
+        },
+        {
+          "id": "bones-contracts",
+          "title": "Bones: Rigid DAG, Contracts & Dynamic Roster",
+          "layer": "bones",
+          "module_id": "core-bones",
+          "description": "OpenAPI schemas, SQLite/Postgres base models, TEAM_ROSTER.yaml, and Zeroshot graph/runtime profiles.",
+          "depends_on": ["spec-approved"],
+          "assigned_role": "backend-api",
+          "artifact_paths": ["graph/PROJECT_GRAPH.yaml", "specs/TEAM_ROSTER.yaml", "src/contracts/schemas.py"],
+          "verify_cmd": "pytest -q tests/test_contracts.py",
+          "acceptance_criteria": [
+            {"id": "AC-1", "statement": "PROJECT_GRAPH is acyclic and every node has assigned role", "check": "pytest -q tests/test_contracts.py"}
+          ]
+        },
+        {
+          "id": "meat-auth-api",
+          "title": "Auth Module: JWT + Session Endpoints",
+          "layer": "meat",
+          "module_id": "auth",
+          "description": "Implement registration, login, JWT rotation, and password hashing per SPEC-auth.md.",
+          "depends_on": ["bones-contracts"],
+          "assigned_role": "backend-api",
+          "artifact_paths": ["src/auth/router.py", "src/auth/service.py", "tests/test_auth.py"],
+          "verify_cmd": "pytest -q tests/test_auth.py",
+          "acceptance_criteria": [
+            {"id": "AC-1", "statement": "WHEN valid credentials submitted THE SYSTEM SHALL issue signed JWT & refresh cookie", "check": "pytest -q tests/test_auth.py::test_login_success"},
+            {"id": "AC-2", "statement": "IF invalid token provided THEN THE SYSTEM SHALL return 401 without stack trace", "check": "pytest -q tests/test_auth.py::test_invalid_token"}
+          ]
+        },
+        {
+          "id": "meat-tasks-api",
+          "title": "Tasks CRUD & Kanban State API",
+          "layer": "meat",
+          "module_id": "tasks",
+          "description": "Implement task board CRUD, drag-order persistence, and filtering endpoints.",
+          "depends_on": ["bones-contracts"],
+          "assigned_role": "backend-api",
+          "artifact_paths": ["src/tasks/router.py", "src/tasks/repo.py", "tests/test_tasks.py"],
+          "verify_cmd": "pytest -q tests/test_tasks.py",
+          "acceptance_criteria": [
+            {"id": "AC-1", "statement": "Tasks persist state transitions across requests", "check": "pytest -q tests/test_tasks.py"}
+          ]
+        },
+        {
+          "id": "meat-web-ui",
+          "title": "React Kanban UI & Auth Flow",
+          "layer": "meat",
+          "module_id": "web",
+          "description": "Build login view and interactive Kanban board consuming Auth & Tasks APIs.",
+          "depends_on": ["meat-auth-api", "meat-tasks-api"],
+          "assigned_role": "frontend-ui",
+          "artifact_paths": ["web/src/App.tsx", "web/src/components/Board.tsx"],
+          "verify_cmd": "npm --prefix web run build",
+          "acceptance_criteria": [
+            {"id": "AC-1", "statement": "Production bundle builds with zero TypeScript errors", "check": "npm --prefix web run build"}
+          ]
+        },
+        {
+          "id": "meat-e2e-suite",
+          "title": "End-to-End Smoke & Regression",
+          "layer": "meat",
+          "module_id": "qa",
+          "description": "Verify full auth -> task creation -> UI flow and security headers.",
+          "depends_on": ["meat-web-ui"],
+          "assigned_role": "qa-e2e",
+          "artifact_paths": ["tests/e2e/test_flow.py"],
+          "verify_cmd": "pytest -q tests/e2e/",
+          "acceptance_criteria": [
+            {"id": "AC-1", "statement": "Full user journey passes cleanly", "check": "pytest -q tests/e2e/"}
+          ]
+        }
+      ]
+    },
+    "roster": {
+      "generated_from_spec_sha": "a94f1c2e8b10",
+      "roles": [
+        {
+          "role_id": "backend-api",
+          "title": "Backend API Engineer",
+          "provider": "google",
+          "model": "gemini-2.5-pro",
+          "count": 2,
+          "assigned_modules": ["core-bones", "auth", "tasks"],
+          "assigned_nodes": ["bones-contracts", "meat-auth-api", "meat-tasks-api"],
+          "allowed_paths": ["src/**", "tests/**"],
+          "prompt_file": "prompts/generated/backend-api.md",
+          "is_qa": false
+        },
+        {
+          "role_id": "frontend-ui",
+          "title": "Frontend React Engineer",
+          "provider": "google",
+          "model": "gemini-2.5-pro",
+          "count": 1,
+          "assigned_modules": ["web"],
+          "assigned_nodes": ["meat-web-ui"],
+          "allowed_paths": ["web/**"],
+          "prompt_file": "prompts/generated/frontend-ui.md",
+          "is_qa": false
+        },
+        {
+          "role_id": "qa-e2e",
+          "title": "QA & Test Engineer",
+          "provider": "google",
+          "model": "gemini-2.5-flash",
+          "count": 1,
+          "assigned_modules": ["auth", "tasks", "web", "qa"],
+          "assigned_nodes": ["meat-e2e-suite"],
+          "allowed_paths": ["tests/**"],
+          "prompt_file": "prompts/generated/qa-e2e.md",
+          "is_qa": true
+        }
+      ],
+      "judge": {
+        "role_id": "claude-judge",
+        "title": "Independent Judge (Zeroshot + Claude)",
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-5",
+        "isolated_context": true
+      }
+    },
+    "elephant": {
+      "window_index": 2,
+      "phase": "DISPATCHING",
+      "session_context_tokens": 148200,
+      "soft_drain_tokens": 360000,
+      "hard_cap_tokens": 400000,
+      "active_minnows": [
+        {
+          "node_id": "meat-tasks-api",
+          "role_id": "backend-api",
+          "worker_instance": "backend-api#2",
+          "started_at": "2026-12-05T00:18:10Z",
+          "stage": "judge"
+        }
+      ],
+      "rollover_history": [
+        {
+          "window_index": 1,
+          "closed_at": "2026-12-05T00:05:12Z",
+          "tokens_at_drain": 364500,
+          "tokens_at_close": 371800,
+          "completed_nodes_in_window": ["bones-contracts", "meat-auth-api"],
+          "reason": "context_rollover_400k"
+        }
+      ]
+    },
+    "nodes": {
+      "spec-approved": {
+        "node_id": "spec-approved",
+        "status": "DONE",
+        "active_role": "architect",
+        "worker_instance": "architect#1",
+        "attempt": 1,
+        "branch": "spec/init",
+        "tag": "iter-001-spec-approved",
+        "last_verdict": "APPROVE",
+        "last_score": 96,
+        "updated_at": "2026-12-04T23:42:00Z"
+      },
+      "bones-contracts": {
+        "node_id": "bones-contracts",
+        "status": "DONE",
+        "active_role": "backend-api",
+        "worker_instance": "backend-api#1",
+        "attempt": 1,
+        "branch": "feat/core-bones/bones-contracts",
+        "tag": "iter-002-bones-contracts",
+        "last_verdict": "APPROVE",
+        "last_score": 94,
+        "updated_at": "2026-12-04T23:51:00Z"
+      },
+      "meat-auth-api": {
+        "node_id": "meat-auth-api",
+        "status": "DONE",
+        "active_role": "backend-api",
+        "worker_instance": "backend-api#1",
+        "attempt": 2,
+        "branch": "feat/auth/meat-auth-api",
+        "tag": "iter-003-meat-auth-api",
+        "last_verdict": "APPROVE",
+        "last_score": 91,
+        "updated_at": "2026-12-05T00:04:55Z"
+      },
+      "meat-tasks-api": {
+        "node_id": "meat-tasks-api",
+        "status": "IN_PROGRESS",
+        "active_role": "backend-api",
+        "worker_instance": "backend-api#2",
+        "attempt": 1,
+        "branch": "feat/tasks/meat-tasks-api",
+        "updated_at": "2026-12-05T00:18:45Z"
+      },
+      "meat-web-ui": {
+        "node_id": "meat-web-ui",
+        "status": "PENDING",
+        "active_role": "frontend-ui",
+        "attempt": 0,
+        "updated_at": "2026-12-05T00:05:12Z"
+      },
+      "meat-e2e-suite": {
+        "node_id": "meat-e2e-suite",
+        "status": "PENDING",
+        "active_role": "qa-e2e",
+        "attempt": 0,
+        "updated_at": "2026-12-05T00:05:12Z"
+      }
+    },
+    "token_usage": {
+      "gemini": {"input_tokens": 284500, "output_tokens": 61200},
+      "claude": {"input_tokens": 42800, "output_tokens": 6400}
+    },
+    "updated_at": "2026-12-05T00:18:45Z"
+  },
+  "events": [
+    {
+      "ts": "2026-12-04T23:42:00Z",
+      "level": "success",
+      "window_index": 1,
+      "node_id": "spec-approved",
+      "role": "human",
+      "event_type": "SPEC_APPROVED",
+      "message": "Спецификация утверждена человеком. Разблокирована фаза Кости."
+    },
+    {
+      "ts": "2026-12-04T23:44:10Z",
+      "level": "info",
+      "window_index": 1,
+      "role": "team_composer",
+      "event_type": "BONES_READY",
+      "message": "Собран жёсткий граф (6 узлов) и динамическая команда: backend-api x2, frontend-ui x1, qa-e2e x1 + Claude Judge."
+    },
+    {
+      "ts": "2026-12-05T00:01:20Z",
+      "level": "warn",
+      "window_index": 1,
+      "node_id": "meat-auth-api",
+      "role": "claude-judge",
+      "event_type": "JUDGE_VERDICT",
+      "message": "Attempt #1: CHANGES_REQUESTED (68/100) — отсутствовала проверка истёкшего refresh-токена."
+    },
+    {
+      "ts": "2026-12-05T00:04:55Z",
+      "level": "success",
+      "window_index": 1,
+      "node_id": "meat-auth-api",
+      "role": "claude-judge",
+      "event_type": "MINNOW_FINISHED",
+      "message": "Attempt #2: APPROVE (91/100) via zeroshot_cli. Смержено в main, тег iter-003-meat-auth-api."
+    },
+    {
+      "ts": "2026-12-05T00:05:12Z",
+      "level": "warn",
+      "window_index": 1,
+      "role": "elephant",
+      "event_type": "CONTEXT_ROLLOVER",
+      "message": "Окно Слона #1 достигло порога 364.5k / 400k. Новые задачи остановлены, дождались завершения рыбки, сохранён handoff.json -> открыто чистое окно #2."
+    },
+    {
+      "ts": "2026-12-05T00:18:10Z",
+      "level": "info",
+      "window_index": 2,
+      "node_id": "meat-tasks-api",
+      "role": "backend-api#2",
+      "event_type": "MINNOW_DISPATCHED",
+      "message": "Рыбка backend-api#2 взяла узел meat-tasks-api в изолированной ветке feat/tasks/meat-tasks-api."
+    }
+  ],
+  "reviews": {
+    "meat-auth-api": [
+      {
+        "verdict": "CHANGES_REQUESTED",
+        "score": 68,
+        "summary": "Основные эндпоинты работают, но AC-2 не покрыт тестом на просроченный токен.",
+        "criteria_results": [
+          {"id": "AC-1", "passed": true, "evidence": "test_login_success passed (200 OK + JWT)"},
+          {"id": "AC-2", "passed": false, "evidence": "Missing test for expired token returning 401"}
+        ],
+        "blocking_issues": ["Добавить тест на просроченный refresh-токен и убедиться, что возвращается 401 без traceback."],
+        "suggestions": ["Вынести константу JWT_ALG в config.py"],
+        "verifier_engine": "zeroshot_cli",
+        "model": "claude-sonnet-4-5",
+        "attempt": 1
+      },
+      {
+        "verdict": "APPROVE",
+        "score": 91,
+        "summary": "Все критерии AC-1 и AC-2 подтверждены реальным git diff и зелёным pytest.",
+        "criteria_results": [
+          {"id": "AC-1", "passed": true, "evidence": "pytest tests/test_auth.py::test_login_success passed"},
+          {"id": "AC-2", "passed": true, "evidence": "pytest tests/test_auth.py::test_invalid_token passed (HTTP 401)"}
+        ],
+        "blocking_issues": [],
+        "suggestions": [],
+        "verifier_engine": "zeroshot_cli",
+        "model": "claude-sonnet-4-5",
+        "attempt": 2
+      }
+    ]
+  }
+}

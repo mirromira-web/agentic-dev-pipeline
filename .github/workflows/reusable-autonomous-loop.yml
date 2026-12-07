@@ -1,0 +1,148 @@
+name: "Reusable Phase 2 & 3 (Bones + Meat): Autonomous Elephant Loop"
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        description: "Action: run-next | approve-and-run | retry"
+        required: false
+        default: "run-next"
+        type: string
+      node_id:
+        description: "Node ID to retry when action=retry"
+        required: false
+        default: ""
+        type: string
+      window_index:
+        description: "Elephant window sequence hint"
+        required: false
+        default: "1"
+        type: string
+      pipeline_repo:
+        description: "Central App Factory engine repository (owner/repo)"
+        required: true
+        type: string
+      pipeline_ref:
+        description: "Central App Factory engine git ref (branch or tag)"
+        required: false
+        default: "main"
+        type: string
+      caller_workflow_file:
+        description: "Caller workflow filename for rollover dispatch"
+        required: false
+        default: "app-factory.yml"
+        type: string
+    secrets:
+      GEMINI_API_KEY:
+        required: true
+      ANTHROPIC_API_KEY:
+        required: false
+      PIPELINE_PAT:
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: app-factory-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  autonomous-elephant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout target project repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PIPELINE_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Checkout central App Factory engine
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .app-factory-engine
+          token: ${{ secrets.PIPELINE_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Node.js 20 & Zeroshot CLI (best-effort)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install central App Factory engine & Zeroshot
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./.app-factory-engine
+          rm -rf .app-factory-engine
+          npm install -g @the-open-engine-company/zeroshot || echo "Zeroshot CLI optional in CI; Claude fallback active"
+
+      - name: Restore pipeline-state snapshot
+        run: |
+          mkdir -p .pipeline-state/reviews
+          if git fetch origin pipeline-state 2>/dev/null; then
+            git show origin/pipeline-state:state.json > .pipeline-state/state.json 2>/dev/null || true
+            git show origin/pipeline-state:events.jsonl > .pipeline-state/events.jsonl 2>/dev/null || true
+            git show origin/pipeline-state:handoff.json > .pipeline-state/handoff.json 2>/dev/null || true
+            git archive origin/pipeline-state reviews 2>/dev/null | tar -x -C .pipeline-state || true
+          fi
+
+      - name: Handle approval / retry / Bones initialization
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ACTION: ${{ inputs.action }}
+          NODE_ID: ${{ inputs.node_id }}
+        run: |
+          ACTION="${ACTION:-run-next}"
+          if [ "$ACTION" = "approve-and-run" ]; then
+            app-factory approve --push-state
+          fi
+          if [ "$ACTION" = "retry" ] && [ -n "$NODE_ID" ]; then
+            app-factory retry --node-id "$NODE_ID" --push-state
+          fi
+          if [ -f .pipeline-state/state.json ] && [ ! -f specs/TEAM_ROSTER.yaml ]; then
+            app-factory bones --push-state
+            git config user.name "Agentic Pipeline"
+            git config user.email "pipeline@users.noreply.github.com"
+            git add graph/ specs/TEAM_ROSTER.yaml prompts/generated/ .zeroshot/
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(bones): rigid project graph, dynamic team roster & zeroshot profile"
+              git push origin main
+            fi
+          fi
+
+      - name: Run Elephant Orchestrator Window (400k Context Guard)
+        id: elephant
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ secrets.PIPELINE_PAT || secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f specs/TEAM_ROSTER.yaml ]; then
+            echo "Bones not ready yet; skipping Meat window."
+            echo "window_status=WAITING_FOR_SPEC" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          app-factory run-next --max-minutes 25 --push-state --push-code
+
+      - name: Trigger fresh Elephant Window on 400k Rollover or Time Cap
+        if: steps.elephant.outputs.window_status == 'ROLLOVER_REQUIRED' || steps.elephant.outputs.window_status == 'TIME_BUDGET_REACHED'
+        env:
+          GH_TOKEN: ${{ secrets.PIPELINE_PAT || secrets.GITHUB_TOKEN }}
+          CALLER_WORKFLOW: ${{ inputs.caller_workflow_file }}
+          CUR_WIN: ${{ steps.elephant.outputs.window_index }}
+        run: |
+          NEXT_WIN=$(( ${CUR_WIN:-1} + 1 ))
+          gh workflow run "$CALLER_WORKFLOW" \
+            -f action=run-next \
+            -f window_index="$NEXT_WIN"

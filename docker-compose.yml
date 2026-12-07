@@ -1,0 +1,10 @@
+services:
+  orchestrator:
+    build: .
+    container_name: agentic-dev-pipeline
+    env_file:
+      - .env
+    volumes:
+      - ./:/workspace
+    working_dir: /workspace
+    command: ["run-next", "--auto-rollover-local", "--repo-dir", "/workspace"]

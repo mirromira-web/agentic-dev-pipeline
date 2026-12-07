@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+
+# Node / Dashboard
+dashboard/node_modules/
+dashboard/dist/
+dashboard/.vite/
+
+# Environment & Secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Zeroshot & Pipeline Local Runtime
+.pipeline-state/
+.zeroshot/state/
+.zeroshot/runs/
+pipeline-state-worktree/
+.worktrees/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
