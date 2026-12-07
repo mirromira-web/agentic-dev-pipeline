@@ -50,12 +50,17 @@ app-factory approve --repo-dir C:\path\to\my-app
 ```
 
 ### Облачный запуск, квота судьи и автосинхронизация
-- **Локально внутри Antigravity:** судья автоматически использует вашу **внутреннюю квоту Antigravity на Claude** (`judge_backend: "antigravity_internal"`, модель `Claude Sonnet 5.5 (thinking)` через `agy` CLI или локальный `ConversationService`), без необходимости в `ANTHROPIC_API_KEY`.
-- **В GitHub Actions (без Antigravity):** при отсутствии внутренней сессии срабатывает fallback на `ANTHROPIC_API_KEY` (`fallback_to_anthropic_api: true`).
+- **Цепочка провайдеров судьи (строго изолированный контекст):**
+  1. **Внутренняя квота Antigravity на Claude** (`judge_backend: "antigravity_internal"`, модель `Claude Sonnet 5.5 (thinking)` через `agy` CLI или локальный `ConversationService`).
+  2. **Anthropic API** (`ANTHROPIC_API_KEY`), если задан и включён `fallback_to_anthropic_api: true`.
+  3. **DeepSeek API** (`DEEPSEEK_API_KEY`, модель `deepseek-reasoner`, `fallback_to_deepseek_api: true`) — автоматически подхватывается, если Claude недоступен или упал/исчерпал квоту.
+- **Куда положить ключ DeepSeek:**
+  - локально — в `.env` в корне репозитория (`DEEPSEEK_API_KEY=sk-...`) или в переменные окружения Windows (`setx DEEPSEEK_API_KEY "sk-..."`);
+  - в облаке — в секреты GitHub (`Settings → Secrets and variables → Actions → DEEPSEEK_API_KEY`).
 
 1. В целевом репозитории на GitHub добавьте секреты (`Settings → Secrets and variables → Actions`):
    - `GEMINI_API_KEY` — ключ Google AI Studio
-   - `ANTHROPIC_API_KEY` — ключ Anthropic Claude (нужен для облачного fallback-судьи в GitHub Actions)
+   - `DEEPSEEK_API_KEY` и/или `ANTHROPIC_API_KEY` — ключ судьи для облачного fallback в GitHub Actions
    - `PIPELINE_PAT` — Fine-grained GitHub PAT (`Contents: Write`, `Pull requests: Write`, `Actions: Write`, `Issues: Write`) для авто-rollover между окнами Actions (и доступа к приватному `agentic-dev-pipeline`, если он private).
 2. Отправьте код и ветку телеметрии на GitHub:
    ```powershell

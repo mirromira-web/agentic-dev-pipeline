@@ -126,6 +126,8 @@ verification:
   judge_backend: "antigravity_internal"
   antigravity_judge_model: "Claude Sonnet 5.5 (thinking)"
   fallback_to_anthropic_api: true
+  fallback_to_deepseek_api: true
+  deepseek_judge_model: "deepseek-reasoner"
 '@
     $cfgContent = $cfgContent.Replace("__PROJECT_NAME__", $ProjectName).Replace("__PIPELINE_REPO__", $PipelineRepo).Replace("__PIPELINE_REF__", $PipelineRef)
     Set-Content -Path $cfgPath -Value $cfgContent -Encoding UTF8
@@ -181,6 +183,7 @@ jobs:
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       PIPELINE_PAT: ${{ secrets.PIPELINE_PAT }}
 '@
 $appFactoryWorkflow = $appFactoryWorkflow.Replace("__PIPELINE_REPO__", $PipelineRepo).Replace("__PIPELINE_REF__", $PipelineRef)
@@ -215,6 +218,7 @@ jobs:
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       PIPELINE_PAT: ${{ secrets.PIPELINE_PAT }}
 '@
 $specWorkflow = $specWorkflow.Replace("__PIPELINE_REPO__", $PipelineRepo).Replace("__PIPELINE_REF__", $PipelineRef)

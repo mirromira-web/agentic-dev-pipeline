@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -57,11 +58,14 @@ class VerificationConfig(BaseModel):
     verifier_mode: Literal["zeroshot_cli", "zeroshot_platform", "claude_direct"] = "zeroshot_cli"
     fallback_to_claude_direct: bool = True
     min_approve_score: int = Field(default=80, ge=0, le=100)
-    judge_backend: Literal["antigravity_internal", "agy_cli", "anthropic_api", "auto"] = (
-        "antigravity_internal"
-    )
+    judge_backend: Literal[
+        "antigravity_internal", "agy_cli", "anthropic_api", "deepseek_api", "auto"
+    ] = "antigravity_internal"
     antigravity_judge_model: str = "Claude Sonnet 5.5 (thinking)"
     fallback_to_anthropic_api: bool = True
+    fallback_to_deepseek_api: bool = True
+    deepseek_judge_model: str = "deepseek-reasoner"
+    deepseek_base_url: str = "https://api.deepseek.com"
     antigravity_timeout_seconds: int = Field(default=300, ge=10, le=1800)
 
 
@@ -84,6 +88,41 @@ class PipelineConfig(BaseModel):
     orchestrator_context: OrchestratorContextConfig = Field(default_factory=OrchestratorContextConfig)
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
+
+
+def load_dotenv_files(repo_dir: Path | str | None = None) -> list[Path]:
+    """Load .env files from target repo and engine root without overwriting existing env vars."""
+    candidates: list[Path] = []
+    if repo_dir is not None:
+        candidates.append(Path(repo_dir) / ".env")
+    engine_env = Path(__file__).resolve().parent.parent / ".env"
+    if engine_env not in candidates:
+        candidates.append(engine_env)
+
+    loaded: list[Path] = []
+    for env_path in candidates:
+        if not env_path.is_file():
+            continue
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if not key:
+                continue
+            if len(val) >= 2 and (
+                (val[0] == val[-1] == '"') or (val[0] == val[-1] == "'")
+            ):
+                val = val[1:-1]
+            os.environ.setdefault(key, val)
+        loaded.append(env_path)
+    return loaded
 
 
 def load_config(config_path: Path | str | None = None) -> PipelineConfig:

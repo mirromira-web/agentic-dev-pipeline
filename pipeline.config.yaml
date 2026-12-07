@@ -34,6 +34,8 @@ verification:
   verifier_mode: "zeroshot_cli"  # zeroshot_cli | zeroshot_platform | claude_direct
   fallback_to_claude_direct: true
   min_approve_score: 80
-  judge_backend: "antigravity_internal"  # antigravity_internal | agy_cli | anthropic_api | auto
+  judge_backend: "antigravity_internal"  # antigravity_internal | agy_cli | anthropic_api | deepseek_api | auto
   antigravity_judge_model: "Claude Sonnet 5.5 (thinking)"
   fallback_to_anthropic_api: true
+  fallback_to_deepseek_api: true
+  deepseek_judge_model: "deepseek-reasoner"

@@ -21,6 +21,8 @@ on:
         required: true
       ANTHROPIC_API_KEY:
         required: false
+      DEEPSEEK_API_KEY:
+        required: false
       PIPELINE_PAT:
         required: false
 
@@ -62,6 +64,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           IDEA: ${{ inputs.idea }}
         run: |
           app-factory spec --idea "$IDEA" --push-state

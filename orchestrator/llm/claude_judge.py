@@ -529,40 +529,209 @@ class AgyCliJudgeClient(_BaseClaudeJudge):
         return JudgeVerdict.model_validate(data), usage
 
 
+class DeepSeekJudgeClient(_BaseClaudeJudge):
+    """Isolated DeepSeek API Judge (e.g. deepseek-reasoner) used when Claude is unavailable."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        deepseek_model: str = "deepseek-reasoner",
+        base_url: str | None = None,
+        timeout_seconds: int = 180,
+        max_retries: int = 3,
+    ) -> None:
+        self.api_key = (api_key or os.environ.get("DEEPSEEK_API_KEY", "")).strip()
+        if not self.api_key:
+            raise RuntimeError(
+                "DEEPSEEK_API_KEY is required for DeepSeekJudgeClient. "
+                "Set it in .env, environment, or GitHub Actions secrets."
+            )
+        self.deepseek_model = deepseek_model
+        raw_base = (base_url or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").strip()
+        self.base_url = raw_base.rstrip("/")
+        self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+
+    def _invoke_verdict(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        attempt: int = 1,
+        verifier_engine: str = "claude_direct",
+    ) -> tuple[JudgeVerdict, TokenUsage]:
+        schema_json = json.dumps(_verdict_tool_schema()["input_schema"], indent=2)
+        full_system = (
+            f"{system_prompt}\n\n"
+            "## Output Format\n"
+            "Respond with ONLY a valid JSON object matching this exact schema "
+            "(no extra prose before or after):\n"
+            f"```json\n{schema_json}\n```"
+        )
+        payload: dict[str, Any] = {
+            "model": self.deepseek_model,
+            "messages": [
+                {"role": "system", "content": full_system},
+                {"role": "user", "content": user_prompt},
+            ],
+            "stream": False,
+        }
+        if "reasoner" not in self.deepseek_model.lower():
+            payload["temperature"] = 0.0
+
+        url = f"{self.base_url}/chat/completions"
+        delay = 1.5
+        last_exc: Exception | None = None
+        for idx in range(self.max_retries):
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {self.api_key}",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                    raw = resp.read().decode("utf-8")
+                body = json.loads(raw)
+                choices = body.get("choices") or []
+                if not choices:
+                    raise RuntimeError(f"DeepSeek response contained no choices: {body}")
+                content = str(choices[0].get("message", {}).get("content", ""))
+                data = _extract_json_object(content)
+                data["verifier_engine"] = "deepseek_api_fallback"
+                data["model"] = self.deepseek_model
+                data["attempt"] = attempt
+                usage_raw = body.get("usage") or {}
+                usage = TokenUsage(
+                    input_tokens=int(usage_raw.get("prompt_tokens", 0) or 0),
+                    output_tokens=int(usage_raw.get("completion_tokens", 0) or 0),
+                )
+                return JudgeVerdict.model_validate(data), usage
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                last_exc = RuntimeError(f"DeepSeek API HTTP {exc.code}: {detail}")
+                if idx + 1 == self.max_retries:
+                    raise last_exc from exc
+            except Exception as exc:
+                last_exc = exc
+                if idx + 1 == self.max_retries:
+                    raise
+            time.sleep(delay)
+            delay *= 2
+        raise RuntimeError(f"DeepSeek Judge failed: {last_exc}")
+
+
+class FallbackJudgeClient(_BaseClaudeJudge):
+    """Tries ordered isolated Judge backends (e.g. Claude -> Anthropic API -> DeepSeek)."""
+
+    def __init__(self, backends: list[_BaseClaudeJudge]) -> None:
+        if not backends:
+            raise ValueError("FallbackJudgeClient requires at least one backend")
+        self.backends = list(backends)
+
+    def _invoke_verdict(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        attempt: int = 1,
+        verifier_engine: str = "claude_direct",
+    ) -> tuple[JudgeVerdict, TokenUsage]:
+        errors: list[str] = []
+        for backend in self.backends:
+            try:
+                return backend._invoke_verdict(
+                    model=model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    attempt=attempt,
+                    verifier_engine=verifier_engine,
+                )
+            except Exception as exc:
+                errors.append(f"{type(backend).__name__}: {exc}")
+        raise RuntimeError("All Judge backends failed: " + " | ".join(errors))
+
+
+def _make_deepseek_client(config: PipelineConfig) -> DeepSeekJudgeClient:
+    ver_cfg = config.verification
+    return DeepSeekJudgeClient(
+        deepseek_model=ver_cfg.deepseek_judge_model,
+        base_url=ver_cfg.deepseek_base_url,
+    )
+
+
 def create_judge_client(
     config: PipelineConfig,
     repo_dir: Path | str | None = None,
+    *,
+    load_dotenv: bool = True,
 ) -> ClaudeJudgeProtocol:
-    """Select the configured isolated Claude Judge backend (Antigravity quota first, Anthropic API fallback)."""
+    """Select ordered isolated Judge backends (Antigravity Claude -> Anthropic API -> DeepSeek)."""
+    if load_dotenv:
+        from orchestrator.config import load_dotenv_files
+
+        load_dotenv_files(repo_dir)
+
     ver_cfg = config.verification
     backend = ver_cfg.judge_backend
 
-    if backend == "anthropic_api":
-        return ClaudeJudgeClient()
+    if backend == "deepseek_api":
+        return _make_deepseek_client(config)
 
     if backend == "agy_cli":
-        return AgyCliJudgeClient(
-            antigravity_model=ver_cfg.antigravity_judge_model,
-            timeout_seconds=ver_cfg.antigravity_timeout_seconds,
-        )
+        backends: list[_BaseClaudeJudge] = [
+            AgyCliJudgeClient(
+                antigravity_model=ver_cfg.antigravity_judge_model,
+                timeout_seconds=ver_cfg.antigravity_timeout_seconds,
+            )
+        ]
+        if ver_cfg.fallback_to_deepseek_api and os.environ.get("DEEPSEEK_API_KEY"):
+            backends.append(_make_deepseek_client(config))
+        return backends[0] if len(backends) == 1 else FallbackJudgeClient(backends)
+
+    if backend == "anthropic_api":
+        backends = []
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            backends.append(ClaudeJudgeClient())
+        if ver_cfg.fallback_to_deepseek_api and os.environ.get("DEEPSEEK_API_KEY"):
+            backends.append(_make_deepseek_client(config))
+        if not backends:
+            return ClaudeJudgeClient()
+        return backends[0] if len(backends) == 1 else FallbackJudgeClient(backends)
 
     if backend in {"antigravity_internal", "auto"}:
+        backends = []
         if shutil.which("agy"):
-            return AgyCliJudgeClient(
-                antigravity_model=ver_cfg.antigravity_judge_model,
-                timeout_seconds=ver_cfg.antigravity_timeout_seconds,
+            backends.append(
+                AgyCliJudgeClient(
+                    antigravity_model=ver_cfg.antigravity_judge_model,
+                    timeout_seconds=ver_cfg.antigravity_timeout_seconds,
+                )
             )
-        if os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
-            return AntigravityInternalJudgeClient(
-                antigravity_model=ver_cfg.antigravity_judge_model,
-                repo_dir=repo_dir,
-                timeout_seconds=ver_cfg.antigravity_timeout_seconds,
+        elif os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+            backends.append(
+                AntigravityInternalJudgeClient(
+                    antigravity_model=ver_cfg.antigravity_judge_model,
+                    repo_dir=repo_dir,
+                    timeout_seconds=ver_cfg.antigravity_timeout_seconds,
+                )
             )
         if ver_cfg.fallback_to_anthropic_api and os.environ.get("ANTHROPIC_API_KEY"):
-            return ClaudeJudgeClient()
-        raise RuntimeError(
-            "No Claude Judge backend available. Run inside Antigravity (internal quota), "
-            "install `agy` CLI, or set ANTHROPIC_API_KEY for API fallback."
-        )
+            backends.append(ClaudeJudgeClient())
+        if ver_cfg.fallback_to_deepseek_api and os.environ.get("DEEPSEEK_API_KEY"):
+            backends.append(_make_deepseek_client(config))
+
+        if not backends:
+            raise RuntimeError(
+                "No Judge backend available. Run inside Antigravity (internal quota), "
+                "install `agy` CLI, or set ANTHROPIC_API_KEY / DEEPSEEK_API_KEY."
+            )
+        return backends[0] if len(backends) == 1 else FallbackJudgeClient(backends)
 
     raise ValueError(f"Unsupported judge_backend: {backend}")
