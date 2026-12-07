@@ -12,7 +12,7 @@ from rich.console import Console
 from rich.table import Table
 
 from orchestrator.agents.bones_pipeline import run_bones_phase
-from orchestrator.agents.elephant import ElephantOrchestrator
+from orchestrator.agents.elephant import ElephantOrchestrator, open_rollover_antigravity_chat
 from orchestrator.agents.minnow import MinnowRunner
 from orchestrator.agents.spec_pipeline import (
     approve_spec,
@@ -24,7 +24,7 @@ from orchestrator.config import load_config
 from orchestrator.llm.claude_judge import create_judge_client
 from orchestrator.llm.gemini_client import GeminiClient
 from orchestrator.llm.zeroshot_adapter import ZeroshotVerifierAdapter
-from orchestrator.models import NodeStatus, VerdictType
+from orchestrator.models import NodeStatus, PipelineEvent, VerdictType
 from orchestrator.prompt_loader import load_prompt
 from orchestrator.state_store import StateStore, sync_to_state_branch
 
@@ -225,10 +225,15 @@ def run_next(
     repo_dir: Path = typer.Option(Path("."), "--repo-dir"),
     max_minutes: int = typer.Option(25, "--max-minutes"),
     auto_rollover_local: bool = typer.Option(False, "--auto-rollover-local"),
+    rollover_mode: str = typer.Option(
+        "auto",
+        "--rollover-mode",
+        help="Rollover target: auto | antigravity_chat | local_loop | exit",
+    ),
     push_state: bool = typer.Option(False, "--push-state"),
     push_code: bool = typer.Option(False, "--push-code"),
 ) -> None:
-    """Phase 3 (Meat): Run an Elephant window with 400k Drain & Rollover."""
+    """Phase 3 (Meat): Run an Elephant window with 300k/400k Drain & Rollover."""
     cfg = load_config(repo_dir / "pipeline.config.yaml")
     store = StateStore(_state_dir(repo_dir))
     gemini = GeminiClient()
@@ -269,9 +274,52 @@ def run_next(
         console.print(
             f"[cyan]Window #{result.window_index} finished with status={result.status}[/cyan]"
         )
-        if result.status == "ROLLOVER_REQUIRED" and auto_rollover_local:
-            console.print("[yellow]Opening fresh local Elephant window from handoff...[/yellow]")
-            continue
+        if result.status in {"ROLLOVER_REQUIRED", "TIME_BUDGET_REACHED"} and result.handoff is not None:
+            effective_mode = rollover_mode
+            if effective_mode == "auto":
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    effective_mode = "exit"
+                elif auto_rollover_local:
+                    effective_mode = "local_loop"
+                elif os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get(
+                    "ANTIGRAVITY_CSRF_TOKEN"
+                ):
+                    effective_mode = "antigravity_chat"
+                else:
+                    effective_mode = "local_loop"
+
+            if effective_mode == "antigravity_chat":
+                conv_id = open_rollover_antigravity_chat(
+                    handoff=result.handoff,
+                    project_name=result.state.project_name,
+                    repo_dir=repo_dir,
+                )
+                store.append_event(
+                    PipelineEvent(
+                        level="info",
+                        window_index=result.window_index,
+                        role="elephant",
+                        event_type="ROLLOVER_CHAT_OPENED",
+                        message=(
+                            f"Opened new Antigravity chat `{conv_id}` for Window "
+                            f"#{result.handoff.next_window_index}."
+                        ),
+                        meta={
+                            "new_conversation_id": conv_id,
+                            "next_window_index": result.handoff.next_window_index,
+                        },
+                    )
+                )
+                if (repo_dir / ".git").exists():
+                    sync_to_state_branch(repo_dir, store, cfg.execution.state_branch, push=push_state)
+                console.print(
+                    f"[green]Opened fresh Antigravity rollover chat:[/green] {conv_id} "
+                    f"(Window #{result.handoff.next_window_index})"
+                )
+                break
+            if effective_mode == "local_loop":
+                console.print("[yellow]Opening fresh local Elephant window from handoff...[/yellow]")
+                continue
         break
 
 

@@ -30,7 +30,7 @@ class TeamLimitsConfig(BaseModel):
 class OrchestratorContextConfig(BaseModel):
     """400k Context Window Guard thresholds for Elephant Drain & Rollover."""
 
-    soft_drain_tokens: int = Field(default=360000, ge=1000)
+    soft_drain_tokens: int = Field(default=300000, ge=1000)
     hard_cap_tokens: int = Field(default=400000, ge=1000)
     max_receipt_chars: int = Field(default=2048, ge=256)
 

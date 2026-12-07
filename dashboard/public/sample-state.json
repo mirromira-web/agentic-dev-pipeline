@@ -147,7 +147,7 @@
       "window_index": 2,
       "phase": "DISPATCHING",
       "session_context_tokens": 148200,
-      "soft_drain_tokens": 360000,
+      "soft_drain_tokens": 300000,
       "hard_cap_tokens": 400000,
       "active_minnows": [
         {
@@ -162,8 +162,8 @@
         {
           "window_index": 1,
           "closed_at": "2026-12-05T00:05:12Z",
-          "tokens_at_drain": 364500,
-          "tokens_at_close": 371800,
+          "tokens_at_drain": 304500,
+          "tokens_at_close": 311800,
           "completed_nodes_in_window": ["bones-contracts", "meat-auth-api"],
           "reason": "context_rollover_400k"
         }

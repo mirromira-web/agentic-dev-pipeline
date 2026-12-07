@@ -19,7 +19,7 @@ team_limits:
   max_parallel_workers: 3
 
 orchestrator_context:
-  soft_drain_tokens: 360000
+  soft_drain_tokens: 300000
   hard_cap_tokens: 400000
   max_receipt_chars: 2048
 

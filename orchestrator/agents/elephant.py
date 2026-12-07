@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +36,80 @@ class WindowRunResult:
     window_index: int
     handoff: HandoffSnapshot | None
     state: PipelineState
+
+
+def open_rollover_antigravity_chat(
+    *,
+    handoff: HandoffSnapshot,
+    project_name: str,
+    repo_dir: Path | str,
+    ls_address: str | None = None,
+    csrf_token: str | None = None,
+    project_id: str | None = None,
+    model: str | None = None,
+) -> str:
+    """Open a fresh Antigravity conversation seeded with the compact Elephant handoff."""
+    addr = (ls_address or os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")).strip()
+    token = (csrf_token or os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")).strip()
+    proj = (project_id if project_id is not None else os.environ.get("ANTIGRAVITY_PROJECT_ID", "")).strip()
+    if not addr or not token:
+        raise RuntimeError(
+            "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required to open a rollover Antigravity chat."
+        )
+
+    repo_path = Path(repo_dir).resolve()
+    handoff_path = repo_path / ".pipeline-state" / "handoff.json"
+    prompt_text = (
+        f"Continue App Factory Elephant orchestrator for `{project_name}` "
+        f"(Window #{handoff.next_window_index}).\n\n"
+        f"Handoff Summary: {handoff.compact_summary}\n"
+        f"- Completed nodes ({len(handoff.completed_node_ids)}): {', '.join(handoff.completed_node_ids) or 'none'}\n"
+        f"- Pending nodes ({len(handoff.pending_node_ids)}): {', '.join(handoff.pending_node_ids) or 'none'}\n"
+        f"- Blocked nodes ({len(handoff.blocked_node_ids)}): {', '.join(handoff.blocked_node_ids) or 'none'}\n"
+        f"- Handoff file: `{handoff_path.as_posix()}`\n\n"
+        f'Resume execution in this fresh window with:\n`app-factory run-next --repo-dir "{repo_path.as_posix()}"`'
+    )
+
+    payload: dict[str, object] = {
+        "title": f"App Factory: {project_name} · Window #{handoff.next_window_index}",
+        "tags": [
+            "app-factory",
+            "elephant-rollover",
+            f"window-{handoff.next_window_index}",
+        ],
+        "prompt": [{"text": prompt_text}],
+    }
+    if proj:
+        payload["projectId"] = proj
+    if model:
+        payload["model"] = model
+
+    url = f"http://{addr}/product.v1.ConversationService/CreateConversation"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": token,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8")
+            data = json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"ConversationService/CreateConversation failed with HTTP {exc.code}: {detail}"
+        ) from exc
+
+    conv = data.get("conversation", data)
+    conv_id = str(conv.get("id", "")).strip()
+    if not conv_id:
+        raise RuntimeError(f"ConversationService/CreateConversation returned no conversation id: {data}")
+    return conv_id
 
 
 class ElephantOrchestrator:
@@ -100,6 +178,32 @@ class ElephantOrchestrator:
         running_tasks: dict[str, asyncio.Task[MinnowOutcome]] = {}
         iteration_counter = sum(1 for rt in state.nodes.values() if rt.status == NodeStatus.DONE)
         role_counters: dict[str, int] = {}
+        drain_event_logged = False
+
+        def _maybe_log_drain_started() -> None:
+            nonlocal drain_event_logged
+            if guard.phase == OrchestratorPhase.DRAINING and not drain_event_logged:
+                drain_event_logged = True
+                self.state_store.append_event(
+                    PipelineEvent(
+                        level="warn",
+                        window_index=window_index,
+                        role="elephant",
+                        event_type="CONTEXT_DRAIN_STARTED",
+                        message=(
+                            f"Soft drain threshold reached ({guard.session_context_tokens}/"
+                            f"{guard.soft_drain_tokens} tokens). Halting new dispatches and awaiting "
+                            f"{len(guard.active_minnows)} in-flight minnow(s) before rolling over "
+                            f"to Window #{window_index + 1}."
+                        ),
+                        meta={
+                            "session_context_tokens": guard.session_context_tokens,
+                            "soft_drain_tokens": guard.soft_drain_tokens,
+                            "active_minnows": [m.node_id for m in guard.active_minnows.values()],
+                            "next_window_index": window_index + 1,
+                        },
+                    )
+                )
 
         def _sync_elephant_to_state() -> None:
             state.elephant = guard.to_elephant_state()
@@ -163,6 +267,7 @@ class ElephantOrchestrator:
                         )
                     )
                     running_tasks[node.id] = task
+                _maybe_log_drain_started()
                 _sync_elephant_to_state()
 
             # 2. If nothing is running right now, determine why and exit cleanly
@@ -252,10 +357,22 @@ class ElephantOrchestrator:
                     )
                 )
 
+            _maybe_log_drain_started()
             _sync_elephant_to_state()
 
-            # 4. If DRAINING finished all active minnows, trigger immediate Rollover!
+            # 4. If DRAINING finished all active minnows, either complete or trigger Rollover!
             if guard.ready_for_rollover():
+                if is_pipeline_finished(state.graph, state):
+                    all_done = all(rt.status == NodeStatus.DONE for rt in state.nodes.values())
+                    state.phase_label = "completed" if all_done else "meat"
+                    guard.phase = OrchestratorPhase.COMPLETED
+                    _sync_elephant_to_state()
+                    return WindowRunResult(
+                        status="COMPLETED" if all_done else "BLOCKED_STALL",
+                        window_index=window_index,
+                        handoff=None,
+                        state=state,
+                    )
                 snap = guard.build_handoff(state, reason="context_rollover_400k")
                 self.state_store.save_handoff(snap)
                 _sync_elephant_to_state()

@@ -108,7 +108,7 @@ team_limits:
   max_parallel_workers: 3
 
 orchestrator_context:
-  soft_drain_tokens: 360000
+  soft_drain_tokens: 300000
   hard_cap_tokens: 400000
   max_receipt_chars: 2048
 
@@ -257,7 +257,7 @@ if (-not (Test-Path $stateFile)) {
             window_index = 1
             phase = "IDLE"
             session_context_tokens = 0
-            soft_drain_tokens = 360000
+            soft_drain_tokens = 300000
             hard_cap_tokens = 400000
             active_minnows = @()
             rollover_history = @()

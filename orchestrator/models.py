@@ -205,7 +205,7 @@ class ElephantState(BaseModel):
     window_index: int = 1
     phase: OrchestratorPhase = OrchestratorPhase.IDLE
     session_context_tokens: int = 0
-    soft_drain_tokens: int = 360000
+    soft_drain_tokens: int = 300000
     hard_cap_tokens: int = 400000
     active_minnows: list[ActiveMinnowInfo] = Field(default_factory=list)
     rollover_history: list[RolloverRecord] = Field(default_factory=list)

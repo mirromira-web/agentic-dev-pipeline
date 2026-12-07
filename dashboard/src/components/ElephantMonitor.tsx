@@ -10,6 +10,12 @@ export function ElephantMonitor({ elephant }: Props) {
   const [showHistory, setShowHistory] = useState(false);
 
   const ratio = Math.min(100, Math.round((elephant.session_context_tokens / elephant.hard_cap_tokens) * 100));
+  const drainRatio = Math.min(
+    100,
+    Math.round((elephant.soft_drain_tokens / elephant.hard_cap_tokens) * 100),
+  );
+  const softDrainLabel = `${Math.round(elephant.soft_drain_tokens / 1000)}k`;
+  const hardCapLabel = `${Math.round(elephant.hard_cap_tokens / 1000)}k`;
   const isDraining = elephant.phase === "DRAINING" || elephant.session_context_tokens >= elephant.soft_drain_tokens;
   const isRollover = elephant.phase === "ROLLOVER";
 
@@ -43,8 +49,8 @@ export function ElephantMonitor({ elephant }: Props) {
             </div>
             <p className="text-[11px] text-slate-400">
               {isDraining
-                ? "Порог 400k достигнут: новые задачи НЕ выдаются, ждём активных рыбок перед переоткрытием окна."
-                : "Держит только граф и короткие квитанции; при 400k сбрасывает окно без потери прогресса."}
+                ? `Порог ${softDrainLabel} достигнут: новые задачи НЕ выдаются, ждём активных рыбок перед переходом в новый чат/окно.`
+                : `Держит только граф и короткие квитанции; при ${softDrainLabel} (до лимита ${hardCapLabel}) планирует переход в новый чат без потери прогресса.`}
             </p>
           </div>
         </div>
@@ -66,8 +72,13 @@ export function ElephantMonitor({ elephant }: Props) {
       </div>
 
       {/* Context progress bar */}
-      <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+      <div className="relative mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
         <div className={`h-full transition-all duration-500 ${barColor}`} style={{ width: `${ratio}%` }} />
+        <div
+          className="absolute inset-y-0 w-0.5 bg-amber-300/80"
+          style={{ left: `${drainRatio}%` }}
+          title={`Порог дренажа и перехода в новый чат: ${softDrainLabel}`}
+        />
       </div>
 
       {/* Active Minnows */}

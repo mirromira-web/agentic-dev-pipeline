@@ -21,7 +21,7 @@ class ContextWindowGuard:
     def __init__(
         self,
         window_index: int = 1,
-        soft_drain_tokens: int = 360000,
+        soft_drain_tokens: int = 300000,
         hard_cap_tokens: int = 400000,
         max_parallel_workers: int = 3,
         max_receipt_chars: int = 2048,
