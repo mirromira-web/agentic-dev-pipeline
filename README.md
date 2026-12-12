@@ -47,7 +47,17 @@ app-factory spec --repo-dir C:\path\to\my-app --idea "Описание идеи"
 app-factory spec --repo-dir C:\path\to\my-app --from-prd C:\path\to\my-app\specs\PRD.md
 app-factory audit-soul --repo-dir C:\path\to\my-app
 app-factory approve --repo-dir C:\path\to\my-app
+app-factory check-context --repo-dir C:\path\to\my-app --json
+app-factory verify-node --repo-dir C:\path\to\my-app --node-id <node-id> --commit-on-approve --push
+app-factory rollover --repo-dir C:\path\to\my-app --execution-mode antigravity_native --push-state
 ```
+
+### Механическая защита 300k Drain и Zero-Stop в Antigravity (`app-factory-guard`)
+Установите глобальный плагин-хук (`PreInvocation` + `PreToolUse` + `Stop`) один раз:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-guard-plugin.ps1
+```
+Он автоматически отслеживает реальный объём токенов чата, блокирует запуск новых субагентов после 300k (`DRAINING`), добавляет `NotificationTimeoutSeconds` к командам и не даёт чату остановиться без явного `[HUMAN_BLOCKER]`.
 
 ### Облачный запуск, квота судьи и автосинхронизация
 - **Цепочка провайдеров судьи (строго изолированный контекст):**

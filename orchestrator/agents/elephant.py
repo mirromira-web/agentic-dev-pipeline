@@ -7,6 +7,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,115 @@ class WindowRunResult:
     state: PipelineState
 
 
+def _extract_last_planner_tokens(lines: list[str]) -> int:
+    for line in reversed(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if obj.get("type") != "PLANNER_RESPONSE":
+            continue
+        in_tok = int(obj.get("input_tokens") or 0)
+        cache_tok = int(obj.get("cache_read_tokens") or 0)
+        total = in_tok + cache_tok
+        if total > 0:
+            return total
+    return 0
+
+
+def read_antigravity_transcript_tokens(
+    transcript_path: Path | str | None = None,
+    conversation_id: str | None = None,
+) -> int:
+    """Read the latest prompt token count (input_tokens + cache_read_tokens) from transcript.jsonl."""
+    path: Path | None = Path(transcript_path) if transcript_path else None
+    if path is None:
+        conv_id = (conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")).strip()
+        if not conv_id:
+            return 0
+        path = (
+            Path.home()
+            / ".gemini"
+            / "antigravity"
+            / "brain"
+            / conv_id
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+    if not path.is_file():
+        return 0
+
+    try:
+        size = path.stat().st_size
+        tail_bytes = 512 * 1024
+        if size > tail_bytes:
+            with path.open("rb") as fh:
+                fh.seek(size - tail_bytes)
+                chunk = fh.read().decode("utf-8", errors="replace")
+            lines = chunk.splitlines()[1:]  # drop partial first line
+            tokens = _extract_last_planner_tokens(lines)
+            if tokens > 0:
+                return tokens
+        full_text = path.read_text(encoding="utf-8", errors="replace")
+        return _extract_last_planner_tokens(full_text.splitlines())
+    except OSError:
+        return 0
+
+
+def _file_uri_to_resolved_path(uri: str) -> Path | None:
+    if not uri:
+        return None
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.scheme != "file":
+        return None
+    raw_path = urllib.parse.unquote(parsed.path)
+    if os.name == "nt" and len(raw_path) >= 3 and raw_path[0] == "/" and raw_path[2] == ":":
+        raw_path = raw_path[1:]
+    try:
+        return Path(raw_path).resolve()
+    except OSError:
+        return None
+
+
+def _paths_equal(a: Path, b: Path) -> bool:
+    sa = os.path.normcase(str(a.resolve()))
+    sb = os.path.normcase(str(b.resolve()))
+    return sa == sb
+
+
+def resolve_antigravity_project_id(
+    repo_dir: Path | str,
+    explicit_project_id: str | None = None,
+) -> str:
+    """Resolve the Antigravity projectId for repo_dir via ~/.gemini/config/projects/*.json."""
+    if explicit_project_id and explicit_project_id.strip():
+        return explicit_project_id.strip()
+
+    target_repo = Path(repo_dir).resolve()
+    projects_dir = Path.home() / ".gemini" / "config" / "projects"
+    if projects_dir.is_dir():
+        for proj_file in sorted(projects_dir.glob("*.json")):
+            try:
+                data = json.loads(proj_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            resources = (data.get("projectResources") or {}).get("resources") or []
+            for res in resources:
+                git_folder = res.get("gitFolder") or {}
+                folder_uri = git_folder.get("folderUri") or ""
+                folder_path = _file_uri_to_resolved_path(folder_uri)
+                if folder_path is not None and _paths_equal(folder_path, target_repo):
+                    pid = str(data.get("id", "")).strip()
+                    if pid:
+                        return pid
+
+    return os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+
+
 def open_rollover_antigravity_chat(
     *,
     handoff: HandoffSnapshot,
@@ -46,12 +156,19 @@ def open_rollover_antigravity_chat(
     ls_address: str | None = None,
     csrf_token: str | None = None,
     project_id: str | None = None,
-    model: str | None = None,
+    model: str | None = "pro",
+    execution_mode: str = "cli",
+    extra_notes: str = "",
+    title: str | None = None,
 ) -> str:
     """Open a fresh Antigravity conversation seeded with the compact Elephant handoff."""
     addr = (ls_address or os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")).strip()
     token = (csrf_token or os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")).strip()
-    proj = (project_id if project_id is not None else os.environ.get("ANTIGRAVITY_PROJECT_ID", "")).strip()
+    proj = (
+        project_id.strip()
+        if project_id is not None
+        else resolve_antigravity_project_id(repo_dir)
+    )
     if not addr or not token:
         raise RuntimeError(
             "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required to open a rollover Antigravity chat."
@@ -59,19 +176,50 @@ def open_rollover_antigravity_chat(
 
     repo_path = Path(repo_dir).resolve()
     handoff_path = repo_path / ".pipeline-state" / "handoff.json"
-    prompt_text = (
-        f"Continue App Factory Elephant orchestrator for `{project_name}` "
-        f"(Window #{handoff.next_window_index}).\n\n"
-        f"Handoff Summary: {handoff.compact_summary}\n"
-        f"- Completed nodes ({len(handoff.completed_node_ids)}): {', '.join(handoff.completed_node_ids) or 'none'}\n"
-        f"- Pending nodes ({len(handoff.pending_node_ids)}): {', '.join(handoff.pending_node_ids) or 'none'}\n"
-        f"- Blocked nodes ({len(handoff.blocked_node_ids)}): {', '.join(handoff.blocked_node_ids) or 'none'}\n"
-        f"- Handoff file: `{handoff_path.as_posix()}`\n\n"
-        f'Resume execution in this fresh window with:\n`app-factory run-next --repo-dir "{repo_path.as_posix()}"`'
-    )
+    if execution_mode == "antigravity_native":
+        prompt_text = (
+            f"Продолжаем App Factory Elephant orchestrator для `{project_name}` "
+            f"(Window #{handoff.next_window_index}).\n"
+            f"Workspace: `{repo_path.as_posix()}`\n\n"
+            f"Handoff Summary: {handoff.compact_summary}\n"
+            f"- Completed nodes ({len(handoff.completed_node_ids)}): {', '.join(handoff.completed_node_ids) or 'none'}\n"
+            f"- Pending nodes ({len(handoff.pending_node_ids)}): {', '.join(handoff.pending_node_ids) or 'none'}\n"
+            f"- Blocked nodes ({len(handoff.blocked_node_ids)}): {', '.join(handoff.blocked_node_ids) or 'none'}\n"
+            f"- Handoff file: `{handoff_path.as_posix()}`\n\n"
+            "### Жёсткие правила исполнения (Elephant & Minnows · 300k Drain · Zero-Stop)\n"
+            "1. **Elephant & Minnows**: Этот чат — ТОЛЬКО Слон-оркестратор (не пиши код модулей напрямую и не забивай контекст большими диффами/логами). Делегируй готовые узлы DAG рыбкам через `invoke_subagent` (до `max_parallel_workers`), проверяй и коммить через `app-factory verify-node --repo-dir \""
+            + repo_path.as_posix()
+            + "\" --node-id <id> --commit-on-approve --push`, принимая компактные квитанции <= 2 KB.\n"
+            "2. **300k Soft Drain & Rollover**: На пороге `soft_drain_tokens` (300k) ЗАПРЕЩЕНО запускать новые узлы и новых субагентов (`app-factory-guard` блокирует `invoke_subagent`). Дождись ТОЛЬКО уже запущенных задач и сразу выполни:\n"
+            f'`app-factory rollover --repo-dir "{repo_path.as_posix()}" --execution-mode antigravity_native --push-state`\n'
+            "чтобы продолжить работу в Window #"
+            + str(handoff.next_window_index + 1)
+            + ".\n"
+            "3. **Zero-Stop Autonomy**: Запрещено останавливаться для промежуточных отчётов, между волнами DAG, при ошибках сборки/тестов или `CHANGES_REQUESTED`. Остановка допустима ТОЛЬКО если (a) DAG завершён на 100%, (b) выполнен rollover в новый чат, или (c) требуется явное решение/разрешение пользователя — в этом случае обязательно выведи маркер `[HUMAN_BLOCKER]` и опиши, что нужно от пользователя. Всегда задавай `NotificationTimeoutSeconds` для не-демон `run_command` и останавливай временные демоны БД/Redis сразу после тестов.\n"
+        )
+        if extra_notes.strip():
+            prompt_text += f"\n### Дополнительный контекст\n{extra_notes.strip()}\n"
+        prompt_text += (
+            f"\nНачни с проверки статуса и окна:\n"
+            f'`app-factory status --repo-dir "{repo_path.as_posix()}"` и '
+            f'`app-factory check-context --repo-dir "{repo_path.as_posix()}" --json`'
+        )
+    else:
+        prompt_text = (
+            f"Continue App Factory Elephant orchestrator for `{project_name}` "
+            f"(Window #{handoff.next_window_index}).\n\n"
+            f"Handoff Summary: {handoff.compact_summary}\n"
+            f"- Completed nodes ({len(handoff.completed_node_ids)}): {', '.join(handoff.completed_node_ids) or 'none'}\n"
+            f"- Pending nodes ({len(handoff.pending_node_ids)}): {', '.join(handoff.pending_node_ids) or 'none'}\n"
+            f"- Blocked nodes ({len(handoff.blocked_node_ids)}): {', '.join(handoff.blocked_node_ids) or 'none'}\n"
+            f"- Handoff file: `{handoff_path.as_posix()}`\n\n"
+            f'Resume execution in this fresh window with:\n`app-factory run-next --repo-dir "{repo_path.as_posix()}"`'
+        )
+        if extra_notes.strip():
+            prompt_text += f"\n\nNotes:\n{extra_notes.strip()}"
 
     payload: dict[str, object] = {
-        "title": f"App Factory: {project_name} · Window #{handoff.next_window_index}",
+        "title": title or f"App Factory: {project_name} · Window #{handoff.next_window_index}",
         "tags": [
             "app-factory",
             "elephant-rollover",

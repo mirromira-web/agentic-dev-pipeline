@@ -1,0 +1,6 @@
+{
+  "name": "app-factory-guard",
+  "displayName": "App Factory Guard (300k Drain & Zero-Stop)",
+  "description": "Mechanically enforces App Factory 300k context drain/rollover, run_command timeouts, and Zero-Stop Autonomy across all App Factory target projects.",
+  "version": "1.0.0"
+}

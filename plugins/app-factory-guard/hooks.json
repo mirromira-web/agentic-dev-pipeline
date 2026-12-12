@@ -1,0 +1,30 @@
+{
+  "app-factory-guard": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node scripts/guard.mjs",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/guard.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node scripts/guard.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}
